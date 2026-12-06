@@ -1,0 +1,13 @@
+{
+  "name": "discord-bot-sample",
+  "version": "1.0.0",
+  "description": "固定メッセージ返答のみのDiscordボットサンプル",
+  "main": "src/bot.js",
+  "scripts": {
+    "start": "node src/bot.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.0.0",
+    "dotenv": "^10.0.0"
+  }
+}
