@@ -56,13 +56,42 @@ const getCharacterByKey = (key) => {
     }
 };
 
+/** おでかけ相談の部屋（.env の ODEKAKE_CHANNEL_ID）。未設定なら空文字 */
+const odekakeChannelId = () => process.env.ODEKAKE_CHANNEL_ID || '';
+
+/**
+ * おでかけ相談の部屋のヤチヨ。ふだんのヤチヨに、部屋の決まりとおでかけ先を調べる道具を足す。
+ *   historyKey  … 会話の履歴・長期記憶は、ふだんのヤチヨと分ける（話題が混ざらないように）
+ *   autoWebhook … WEBHOOK_YACHIYO は別のチャンネルのものなので、この部屋の Webhook は Bot が作る（odekake/webhook.js）
+ *   roomStatus / planFollowUp … 直前に調べたことをプロンプトに入れる・「他の候補は？」などは AI の判断を待たずに調べる
+ *   noteReply   … 返事で話さなかった施設を「まだ伝えていない」に戻す
+ */
+const getOdekakeCharacter = () => {
+    const base = getCharacterByKey('yachiyo');
+    if (!base) return null;
+    // おでかけ相談の道具は施設データを読むので、使うときに読み込む
+    const { TOOL, NEARBY_TOOL, ROOM_PROMPT, describeMemory, planFollowUp, noteReply } = require('../odekake/chatTool');
+    return {
+        ...base,
+        historyKey: 'yachiyo_odekake',
+        roomPrompt: ROOM_PROMPT,
+        tools: [TOOL, NEARBY_TOOL],
+        roomStatus: describeMemory,
+        planFollowUp,
+        noteReply,
+        webhookUrl: null,
+        autoWebhook: true,
+    };
+};
+
 /** チャンネルで話すキャラ。対応表に無いチャンネルなら null */
 const getCharacterForChannel = (channelId) => {
+    if (channelId && channelId === odekakeChannelId()) return getOdekakeCharacter();
     const key = channelMap[channelId]?.character;
     return key ? getCharacterByKey(key) : null;
 };
 
-/** AI と会話するチャンネルか（channel_map.json に書いてあるか） */
-const isAiChannel = (channelId) => Boolean(channelMap[channelId]?.character);
+/** AI と会話するチャンネルか（channel_map.json に書いてあるか、おでかけ相談の部屋か） */
+const isAiChannel = (channelId) => Boolean(channelMap[channelId]?.character) || (Boolean(channelId) && channelId === odekakeChannelId());
 
 module.exports = { getCharacterByKey, getCharacterForChannel, isAiChannel, CHARACTERS_DIR };

@@ -6,6 +6,10 @@ const longTermMemory = require('./longTermMemory');
 const requestQueue = require('./requestQueue');
 const { sendViaWebhook } = require('./webhookClient');
 const { splitForDiscord } = require('./textChunks');
+const odekakeWebhook = require('../odekake/webhook');
+
+/** 会話の履歴・長期記憶のキー。部屋によってはキャラと別に持つ（おでかけ相談の部屋のヤチヨ） */
+const historyKeyOf = (character) => character.historyKey ?? character.characterKey;
 
 const LTM_SEARCH_TOP_K = 3;
 
@@ -77,13 +81,13 @@ const systemLine = (character, kind, withName = true) => {
 const handleAiChat = async (message, content) => {
     const userId = message.author.id;
 
-    // チャンネルで話すキャラ（src/data/channel_map.json）
+    // チャンネルで話すキャラ（src/data/channel_map.json。おでかけ相談の部屋ならヤチヨ）
     const character = characterManager.getCharacterForChannel(message.channelId);
     if (!character) return;
 
     // 「忘れて」で、このキャラとの直近の履歴と長期記憶をまとめて消す（ほかのキャラとの記憶は残る）
     if (isForgetRequest(content)) {
-        multiHistory.clearHistory(userId, character.characterKey);
+        multiHistory.clearHistory(userId, historyKeyOf(character));
         await replyQuietly(message, systemLine(character, 'forget'));
         return;
     }
@@ -125,13 +129,16 @@ const sendAsBot = async (message, parts) => {
 
 /**
  * 返事を送る。Webhook（.env の WEBHOOK_<キー>）があればキャラの名前とアイコンで、無ければ Bot として送る。
+ * おでかけ相談の部屋は、その部屋の Webhook を Bot が用意する（odekake/webhook.js）。
  * Webhook で送れなかったとき（URL の書き間違い、Webhook が消されたなど）も Bot として送る
  */
 const sendReply = async (message, character, parts) => {
-    if (character.webhookUrl) {
+    const webhookUrl = character.webhookUrl
+        ?? (character.autoWebhook ? await odekakeWebhook.getWebhookUrl(message.channel) : null);
+    if (webhookUrl) {
         try {
             for (const part of parts) {
-                await sendViaWebhook(character.webhookUrl, part, character.name, character.avatar_url);
+                await sendViaWebhook(webhookUrl, part, character.name, character.avatar_url);
             }
             return;
         } catch (err) {
@@ -157,11 +164,18 @@ const respond = async (message, content, character) => {
             // ほかの人の直近の発言は、話題が混ざるので既定では渡さない（AI_CHAT_CHANNEL_CONTEXT=true で渡す）
             const recentMessages = aiPrompt.channelContextEnabled() ? await fetchRecentMessages(message) : [];
             // 履歴と長期記憶は「利用者×キャラ」ごと。かぐやに話したことを彩葉は知らない
-            const memories = longTermMemory.search(userId, character.characterKey, content, LTM_SEARCH_TOP_K);
-            const history = multiHistory.getHistory(userId, character.characterKey);
+            const memories = longTermMemory.search(userId, historyKeyOf(character), content, LTM_SEARCH_TOP_K);
+            const history = multiHistory.getHistory(userId, historyKeyOf(character));
+            // おでかけ相談の部屋: 直前に調べたことをプロンプトに足し、「他の候補は？」のような
+            // はっきりした続けての質問は、AI の判断を待たずに道具を呼ぶ（odekake/chatTool.js）
+            const status = character.roomStatus?.(userId) ?? '';
+            const speaker = status ? { ...character, roomPrompt: [character.roomPrompt, status].filter(Boolean).join('\n\n') } : character;
+            const forcedTool = character.planFollowUp?.(userId, content) ?? null;
+            if (forcedTool) console.log(`[AI] 続けての質問なので先に調べます: ${forcedTool.name} ${JSON.stringify(forcedTool.arguments)}`);
             const { reply } = await aiReply.generateReply({
-                character, history, content, memories, recentMessages, llmOptions: CHAT_LLM_OPTIONS,
+                character: speaker, history, content, memories, recentMessages, userId, llmOptions: CHAT_LLM_OPTIONS, forcedTool,
             });
+            if (reply) character.noteReply?.(userId, reply);
             return reply;
         });
     } catch (err) {
@@ -182,7 +196,7 @@ const respond = async (message, content, character) => {
     await sendReply(message, character, splitForDiscord(response));
 
     // 直近の範囲から溢れたぶんは addExchange が長期記憶へ引き継ぐ
-    multiHistory.addExchange(userId, character.characterKey, content, response);
+    multiHistory.addExchange(userId, historyKeyOf(character), content, response);
 };
 
 module.exports = { handleAiChat, isForgetRequest, MAX_WAITING };

@@ -9,10 +9,14 @@
     "pm2:stop": "pm2 stop kaguya-bot",
     "pm2:restart": "pm2 restart kaguya-bot",
     "pm2:logs": "pm2 logs kaguya-bot",
-    "eval": "node scripts/chat-eval.js"
+    "eval": "node scripts/chat-eval.js",
+    "poi:import": "node scripts/poi-import.js"
   },
   "dependencies": {
-    "discord.js": "^14.0.0",
+    "discord.js": "^14.26.0",
     "dotenv": "^10.0.0"
+  },
+  "engines": {
+    "node": ">=22.13"
   }
 }

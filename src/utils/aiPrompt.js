@@ -1,4 +1,5 @@
 const aiExamples = require('./aiExamples');
+const aiTools = require('./aiTools');
 
 /**
  * AI会話のシステムプロンプトと、繰り返しを抑えるサンプリング設定を組み立てる。
@@ -9,6 +10,7 @@ const aiExamples = require('./aiExamples');
  *   - 返答例は、会話のターンとして履歴の前に置く（AI_CHAT_EXAMPLES_AS_TURNS=false でシステムプロンプトの文章に戻す）
  *   - 長期記憶は利用者の発言だけを渡す（過去の返事の文面を手本にさせない）
  *   - 直近の文脈にある語句の連続をサンプリングで避けさせる
+ * 最後に、AI が呼べる道具（ツール）の案内を付ける（aiTools.js）
  */
 
 const CONVERSATION_RULES = [
@@ -56,8 +58,12 @@ const buildSystemPrompt = ({ character, memories = [], recentMessages = [], asTu
         + (asTurns ? '' : aiExamples.buildExamplesSection(character))
         + buildMemoryNote(memories)
         + buildChannelNote(recentMessages)
+        // 部屋ごとの決まり（おでかけ相談の部屋など）。キャラ設定と会話の決まりのあいだに置く
+        + (character.roomPrompt ? `\n\n${character.roomPrompt}` : '')
         + `\n\n${CONVERSATION_RULES}`
-        + (hasExampleTurns ? `\n\n${EXAMPLE_TURNS_NOTE}` : '');
+        + (hasExampleTurns ? `\n\n${EXAMPLE_TURNS_NOTE}` : '')
+        // ツールの案内は最後に置く（「ツールを使うときは形式だけを出力する」が会話の決まりより優先されるように）
+        + aiTools.buildToolsPrompt(character.tools ?? []);
 };
 
 /**
@@ -89,8 +95,11 @@ const numberFromEnv = (name, fallback) => {
  *   dry_multiplier … 文脈にある語句の並びをそのまま続けることを避けさせる（DRY。0 で無効）
  *   dry_allowed_length … この長さ（トークン）までの一致は許す。名前や助詞の並びを巻き込まないよう長めにする
  *   dry_penalty_last_n … さかのぼる範囲（トークン）。会話履歴は入り、先頭のキャラ設定は入りにくい長さ
+ *
+ * @param {{ dry?: boolean }} [options] dry: false で DRY を外す。ツールの結果を読み上げる返事は、
+ *        結果の中の名前や数字をそのまま写す必要があるため
  */
-const chatSampling = () => {
+const chatSampling = ({ dry = true } = {}) => {
     const sampling = {};
     const repPen = numberFromEnv('AI_CHAT_REP_PEN', 1.05);
     if (repPen > 1) sampling.rep_pen = repPen;
@@ -99,7 +108,7 @@ const chatSampling = () => {
     if (topP !== null && topP > 0 && topP <= 1) sampling.top_p = topP;
 
     const dryMultiplier = numberFromEnv('AI_CHAT_DRY_MULTIPLIER', 0.8);
-    if (dryMultiplier > 0) {
+    if (dry && dryMultiplier > 0) {
         sampling.dry_multiplier = dryMultiplier;
         sampling.dry_base = 1.75;
         sampling.dry_allowed_length = Math.max(1, Math.round(numberFromEnv('AI_CHAT_DRY_ALLOWED_LENGTH', 4)));
