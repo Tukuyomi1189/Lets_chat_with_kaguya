@@ -37,15 +37,25 @@ const buildMemoryNote = (memories) => {
         + lines.map((line) => `- ${line}`).join('\n');
 };
 
+/** ほかの人の直近の発言を渡すか（既定は渡さない。別の人との話題が混ざるため） */
+const channelContextEnabled = () => process.env.AI_CHAT_CHANNEL_CONTEXT === 'true';
+
+/** ほかの人の直近の発言（AI_CHAT_CHANNEL_CONTEXT=true のときだけ渡される） */
+const buildChannelNote = (recentMessages) => ((recentMessages ?? []).length > 0
+    ? `\n\n【直近のチャンネル発言（参考）】\n${recentMessages.join('\n')}`
+    : '');
+
 /**
- * @param {{ character: object, memories?: object[], asTurns?: boolean }} params
+ * @param {{ character: object, memories?: object[], recentMessages?: string[], asTurns?: boolean }} params
+ *        recentMessages: ほかの人の直近の発言（「名前: 発言」の形）
  *        asTurns: 返答例を会話のターンとして渡すか。省略時は AI_CHAT_EXAMPLES_AS_TURNS に従う
  */
-const buildSystemPrompt = ({ character, memories = [], asTurns = examplesAsTurns() }) => {
+const buildSystemPrompt = ({ character, memories = [], recentMessages = [], asTurns = examplesAsTurns() }) => {
     const hasExampleTurns = asTurns && aiExamples.buildExampleMessages(character).length > 0;
     return character.description
         + (asTurns ? '' : aiExamples.buildExamplesSection(character))
         + buildMemoryNote(memories)
+        + buildChannelNote(recentMessages)
         + `\n\n${CONVERSATION_RULES}`
         + (hasExampleTurns ? `\n\n${EXAMPLE_TURNS_NOTE}` : '');
 };
@@ -54,12 +64,12 @@ const buildSystemPrompt = ({ character, memories = [], asTurns = examplesAsTurns
  * モデルに渡すメッセージ列を組み立てる。本番（aiChat）と評価（scripts/chat-eval.js）が同じものを使う。
  * 並びは [system, ...返答例のターン, ...直近の履歴, 今回の発言]
  *
- * @param {{ character: object, history?: object[], content: string, memories?: object[] }} params
+ * @param {{ character: object, history?: object[], content: string, memories?: object[], recentMessages?: string[] }} params
  */
-const buildMessages = ({ character, history = [], content, memories = [] }) => {
+const buildMessages = ({ character, history = [], content, memories = [], recentMessages = [] }) => {
     const asTurns = examplesAsTurns();
     return [
-        { role: 'system', content: buildSystemPrompt({ character, memories, asTurns }) },
+        { role: 'system', content: buildSystemPrompt({ character, memories, recentMessages, asTurns }) },
         ...(asTurns ? aiExamples.buildExampleMessages(character) : []),
         ...history,
         { role: 'user', content },
@@ -99,6 +109,6 @@ const chatSampling = () => {
 };
 
 module.exports = {
-    buildSystemPrompt, buildMessages, buildMemoryNote, chatSampling, examplesAsTurns,
+    buildSystemPrompt, buildMessages, buildMemoryNote, buildChannelNote, chatSampling, channelContextEnabled, examplesAsTurns,
     CONVERSATION_RULES, EXAMPLE_TURNS_NOTE,
 };

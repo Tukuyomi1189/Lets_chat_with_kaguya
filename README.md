@@ -19,7 +19,7 @@ cp .env.example .env   # BOT_TOKEN を書く
 npm start
 ```
 
-- `src/data/ai_channels.json` に、AI と会話するチャンネルのIDを書きます。
+- `src/data/channel_map.json` に、AI と会話するチャンネルのIDと、そこで話すキャラを書きます（ch3 までは `src/data/ai_channels.json`）。
 - AI の返事には KoboldCpp を使います。`scripts/start-koboldcpp.bat` の `KOBOLDCPP` を koboldcpp.exe の場所に、
   `models/*.kcpps` の `model` / `model_param` をモデルファイル（.gguf）の場所に書き換えてから起動してください。
 - 常駐させるときは PM2 を使います（`npm install -g pm2` のあと `npm run pm2:start`）。
@@ -42,6 +42,7 @@ npm start
 | `v1` | 前作「かぐやとおしゃべりしよう！」の終わり |
 | `ch2` | 酒寄家の今は…／前作のおさらい！コピーかぐやの仕組み（前作からの変更点：モデルの指定、KoboldCpp のルーターモード、PM2） |
 | `ch3` | かぐやのまねっこ～／かぐやともっと自然に話そう（会話の履歴、長期記憶、プロンプトの組み立て、言い回しの重複を抑える設定、評価スクリプト） |
+| `ch4` | 彩葉とおしゃべりしよう！（キャラ設定の切り出し、キャラカードの取り込み、チャンネルとキャラの対応表、Webhook） |
 
 ## 会話の評価（第3章）
 
@@ -51,3 +52,31 @@ npm start
 npm run eval -- --label current           # 今の方式
 npm run eval -- --legacy --label legacy   # 前作の方式（プロンプトと今の発言だけ）
 ```
+
+評価の台本（`scripts/chat-eval-cases.json`）には、かぐや・彩葉・ヤチヨの3人分があります。`--character` でキャラを選べます。
+
+```sh
+npm run eval -- --character iroha,yachiyo --label ch4
+```
+
+## キャラを増やす（第4章）
+
+1. `characters/<キー>.json` を作ります（キーは英小文字。例：`iroha`）。
+
+   | 項目 | 内容 |
+   |---|---|
+   | `name` | 表示名 |
+   | `description` | キャラ設定（システムプロンプトの先頭になる） |
+   | `examples` | 返答例（`input` と `response` の組） |
+   | `avatar_url` | Webhook で使うアイコンの URL。空なら Webhook を作ったときのアイコン |
+   | `st_png_path` | SillyTavern のキャラカード（PNG）の場所。`!importchar` で使う |
+
+2. `src/data/channel_map.json` に、チャンネルIDとキーを書きます。書き換えると再起動しなくても読み直します。
+
+   ```json
+   { "123456789012345678": { "character": "iroha" } }
+   ```
+
+3. キャラの名前とアイコンで返事させるときは、そのチャンネルに Webhook を作り、`.env` の `WEBHOOK_<キーの大文字>`（例：`WEBHOOK_IROHA`）に URL を書きます。
+
+SillyTavern でキャラカードを作ったら、サーバーの管理者が `!importchar <キー>` を送ると、カードの説明が `description` に入ります（`examples` などはそのまま残ります）。
