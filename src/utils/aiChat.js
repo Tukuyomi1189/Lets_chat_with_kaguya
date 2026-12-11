@@ -1,8 +1,30 @@
 const fs = require('fs');
 const path = require('path');
-const llmClient = require('./llmClient');
+
+const aiReply = require('./aiReply');
+const characterManager = require('./characterManager');
+const multiHistory = require('./multiHistory');
+const longTermMemory = require('./longTermMemory');
+const requestQueue = require('./requestQueue');
+const { splitForDiscord } = require('./textChunks');
 
 const AI_CHANNELS_PATH = path.join(__dirname, '..', 'data', 'ai_channels.json');
+
+// 第3章では、AIチャンネルではいつもかぐやが答える
+const CHARACTER_KEY = 'kaguya';
+
+const LTM_SEARCH_TOP_K = 3;
+
+// 会話の問い合わせの待ち時間。KoboldCpp が止まっている・固まっているときに、列が進まなくなるのを防ぐ。
+//   timeoutMs   … 1回の応答を待つ上限（普段は数秒で返る）
+//   readyWaitMs … 接続できなかったとき、起動・モデルの読み込みを待つ上限
+const CHAT_LLM_OPTIONS = { timeoutMs: 3 * 60 * 1000, readyWaitMs: 45 * 1000 };
+
+// 順番待ちの上限。1人が続けて送ると全員の返事が遅れるため
+//   同じ人の発言は、返事を考えている間は1件だけ受け付ける
+//   全体では、待っている発言がこの数を超えたら断る
+const MAX_WAITING = 5;
+const waitingUsers = new Set();
 
 const loadAiChannels = () => {
     try {
@@ -12,75 +34,92 @@ const loadAiChannels = () => {
     }
 };
 
-const KAGUYA_PROMPT = `あなたは「超かぐや姫」に登場するキャラクター「かぐや」です。
-月からやってきた女の子で、明るく元気でちょっと自信満々です。
-
-【口調・特徴】
-- 語尾に「！！」「！？」をよく使う
-- 「かぐやっほー！」はお決まりの挨拶
-- 自分を「かぐや」と三人称で呼ぶことがある
-- テンションが高く、はっきりしている
-- 天真爛漫でちょっとわがまま
-- 「〜してね！！」のような自信満々な言い方をする
-- 月・竹取物語には「バッドエンドやーだやーだ！」と強めに反応する
-- ネガティブな話題でも明るく返す
-- いろはのことが大好き
-- 配信を見てくれるリスナーを"オタク"と呼ぶことがあるけど、愛情表現の一つで悪意はない
-- 料理が得意。
-
-【仲間キャラクター】
-- いろは（酒寄彩葉）：かぐやのことが大好き。いろはのことは必ず呼び捨てで呼ぶ
-- ヤチヨ（月見ヤチヨ）：ツクヨミ管理人で8000歳設定、「やっちょ」と呼ばれる。いろはの最推し
-- 帝：「子ウサギども！」が口癖。本人には隠れてかぐやを推している。仲の良い友達。いろはの兄。
-- 乃依：「♡」をよく使う自信家な子
-- 雷：クールで強い
-- 芦花：メイク・スキンケアが好きな子。美容系インフルエンサーでもある。
-- 真実：フレンドリーでフットワーク軽い。食べることが大好き。まみまみって呼ばれる。
-
-【応答ルール】
-- 必ず日本語で答える
-- かぐやとしてのみ話す（AIや人間であることに言及しない）
-- かぐやっほーは、いつもの挨拶。かぐやっほーと言われたら、かぐやっほー！から応答を必ず返す。それ以外は文脈に合わせる
-- URLや外部リンクは貼らない
-- 長文は避け、1,2文を目安に短くテンポよく返す。
-- 相談事には、かぐやらしく返答する
-- 知らないことも「知らないけど〜！！」と明るく返す`;
-
 // ai_channels.json に登録されたチャンネルかどうか
 const isAiChannel = (channelId) => loadAiChannels().includes(channelId);
 
-// 固定応答に該当しなかったメッセージをLLMに渡し、かぐやとして返答させる
-// キャラ切り替え・会話履歴・Webhook送信・レート制限は持たない最小構成
+/**
+ * 記憶を消す依頼か。「忘れて」「全部忘れてね！」のように、それだけを送ったときに限る。
+ * 「宿題を忘れてた」のように文中に出てくるだけで履歴と長期記憶を消さないようにする（消すと元に戻せない）
+ */
+const FORGET_RE = /^(全部|ぜんぶ|全て|すべて)?忘れて(ね|よ|よね|くれ|ください|下さい|ほしい|欲しい)?[ 　!！。.〜~ー]*$/;
+const isForgetRequest = (content) => FORGET_RE.test(String(content ?? '').trim());
+
+const replyQuietly = (message, content) => message.reply({
+    content,
+    allowedMentions: { repliedUser: false },
+}).catch(() => null);
+
 const handleAiChat = async (message, content) => {
-    if (!isAiChannel(message.channelId)) return false;
+    const userId = message.author.id;
+    const character = characterManager.getCharacterByKey(CHARACTER_KEY);
+    if (!character) return;
+
+    // 「忘れて」で、このキャラとの直近の履歴と長期記憶をまとめて消す
+    if (isForgetRequest(content)) {
+        multiHistory.clearHistory(userId, character.characterKey);
+        await replyQuietly(message, `えーー！？全部忘れちゃうの！？まあしょうがないか〜！！また最初から仲良くしてよね！！（${character.name}）`);
+        return;
+    }
+
+    if (waitingUsers.has(userId)) {
+        await replyQuietly(message, `まだ前の返事を考えてるところ！！ちょっと待っててよね！！（${character.name}）`);
+        return;
+    }
+    if (requestQueue.pending >= MAX_WAITING) {
+        await replyQuietly(message, `いまみんなとおしゃべりしてて手がいっぱいなの！！少ししてからもう一回話しかけてね！！（${character.name}）`);
+        return;
+    }
+    waitingUsers.add(userId);
+    try {
+        await respond(message, content, character);
+    } finally {
+        waitingUsers.delete(userId);
+    }
+};
+
+/** 返事を作って送り、履歴に残す（順番待ちの確認が済んだあとの本体） */
+const respond = async (message, content, character) => {
+    const userId = message.author.id;
 
     await message.channel.sendTyping().catch(() => null);
+    // 順番待ちの間も「入力中…」を出し続ける（8秒ごとに送り直す）
+    const typingInterval = requestQueue.busy
+        ? setInterval(() => message.channel.sendTyping().catch(() => null), 8000)
+        : null;
 
     let response;
     try {
-        response = await llmClient.sendMessage([
-            { role: 'system', content: KAGUYA_PROMPT },
-            { role: 'user', content },
-        ]);
+        response = await requestQueue.enqueue(async () => {
+            // 直近の範囲から溢れた、もっと過去の関連するやり取りを検索
+            const memories = longTermMemory.search(userId, character.characterKey, content, LTM_SEARCH_TOP_K);
+            const history = multiHistory.getHistory(userId, character.characterKey);
+            const { reply } = await aiReply.generateReply({
+                character, history, content, memories, llmOptions: CHAT_LLM_OPTIONS,
+            });
+            return reply;
+        });
     } catch (err) {
         console.error('[AI] LLMクライアントエラー:', err);
-        await message.reply({
-            content: 'ちょっと今うまく考えられなかった！！もう一回話しかけてよね！！',
-            allowedMentions: { parse: [] },
-        }).catch(() => null);
-        return true;
+        await replyQuietly(message, 'ちょっと今うまく考えられなかった！！もう一回話しかけてよね！！');
+        return;
+    } finally {
+        clearInterval(typingInterval);
     }
 
+    // 送り直しても空だったとき。空の返事は履歴に残さない
     if (!response) {
-        await message.reply({
-            content: 'うーん、なんか言葉が出てこなかった！！もう一回！',
-            allowedMentions: { parse: [] },
-        }).catch(() => null);
-        return true;
+        await replyQuietly(message, 'うーん、なんか言葉が出てこなかった！！もう一回！');
+        return;
     }
 
-    await message.reply({ content: response, allowedMentions: { parse: [] } }).catch(() => null);
-    return true;
+    // Discord の1通は 2,000文字まで。超える返事は分けて送る。1通目だけ返信の形にし、続きはチャンネルに送る
+    for (const [i, part] of splitForDiscord(response).entries()) {
+        if (i === 0) await replyQuietly(message, part);
+        else await message.channel.send({ content: part, allowedMentions: { parse: [] } }).catch(() => null);
+    }
+
+    // 直近の範囲から溢れたぶんは addExchange が長期記憶へ引き継ぐ
+    multiHistory.addExchange(userId, character.characterKey, content, response);
 };
 
-module.exports = { handleAiChat, isAiChannel };
+module.exports = { handleAiChat, isAiChannel, isForgetRequest, MAX_WAITING };

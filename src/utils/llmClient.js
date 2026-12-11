@@ -17,11 +17,16 @@ const RETRY_STATUSES = new Set([502, 503, 504]);
 const RETRY_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'EPIPE']);
 const READY_WAIT_MS = 5 * 60 * 1000;
 const READY_POLL_MS = 2000;
+// 思考の上限に達したとき KoboldCpp が本文に差し込む案内。表記が2通りある
+//   「(Reasoning budget exceeded) Time to respond now.」
+//   「(Thinking Budget Exceeded)」だけ（返事がこの1行だけになることがある）
+const REASONING_BUDGET_NOTICE = /\((?:reasoning|thinking) budget exceeded\)\s*(?:time to respond now\.?)?\s*/gi;
 
-/** 応答の本文から、思考（<think>）を取り除く。閉じタグあり・途中切れの両方に対応する */
+/** 応答の本文から、思考（<think>）と KoboldCpp の案内文を取り除く。閉じタグあり・途中切れの両方に対応する */
 const cleanContent = (content) => String(content ?? '')
     .replace(/<think>[\s\S]*?<\/think>\s*/g, '')
     .replace(/<think>[\s\S]*/g, '')
+    .replace(REASONING_BUDGET_NOTICE, '')
     .trim();
 
 class LlmHttpError extends Error {
@@ -36,12 +41,18 @@ class LlmHttpError extends Error {
 const buildBody = (messages, options = {}) => {
     // 返事に使うモデル（ルーターモードの設定ファイル名）。空なら今読み込まれているモデルが答える
     const model = process.env.LLM_CHAT_MODEL || '';
+    // 思考の量。KoboldCpp は reasoning_effort を思考の上限に読み替える（none は思考なし）。
+    // Qwen3.8 は /no_think が効かないので、.env の LLM_CHAT_REASONING_EFFORT=none で思考を止める
+    const effort = process.env.LLM_CHAT_REASONING_EFFORT || '';
     return {
+        // 繰り返しを抑えるサンプリング設定（KoboldCpp の項目名。aiPrompt.chatSampling 参照）
+        ...(options.sampling ?? {}),
         ...(model ? { model } : {}),
         messages,
         max_tokens: options.maxTokens ?? MAX_TOKENS,
         temperature: options.temperature ?? TEMPERATURE,
         stream: false,
+        ...(effort ? { reasoning_effort: effort } : {}),
     };
 };
 
@@ -112,7 +123,7 @@ const waitUntilReady = async (timeoutMs = READY_WAIT_MS) => {
  * モデルの読み込み中で答えられなかったときは、準備ができるのを待って1回だけ送り直す
  *
  * @param {{ role: string, content: string }[]} messages
- * @param {{ temperature?: number, maxTokens?: number, timeoutMs?: number, readyWaitMs?: number }} [options]
+ * @param {{ temperature?: number, maxTokens?: number, timeoutMs?: number, readyWaitMs?: number, sampling?: object }} [options]
  * @returns {Promise<string>}
  */
 const sendMessage = async (messages, options = {}) => {
