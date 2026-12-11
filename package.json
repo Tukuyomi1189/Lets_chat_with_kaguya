@@ -1,10 +1,14 @@
 {
-  "name": "discord-bot-sample",
+  "name": "kaguya-chat-bot",
   "version": "1.0.0",
-  "description": "固定メッセージ返答のみのDiscordボットサンプル",
+  "description": "かぐやとおしゃべりしよう！ のサンプル Bot（コピーかぐや）",
   "main": "src/bot.js",
   "scripts": {
-    "start": "node src/bot.js"
+    "start": "node src/bot.js",
+    "pm2:start": "pm2 start ecosystem.config.js",
+    "pm2:stop": "pm2 stop kaguya-bot",
+    "pm2:restart": "pm2 restart kaguya-bot",
+    "pm2:logs": "pm2 logs kaguya-bot"
   },
   "dependencies": {
     "discord.js": "^14.0.0",

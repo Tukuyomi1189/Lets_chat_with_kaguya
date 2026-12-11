@@ -2,6 +2,15 @@
 
 同人誌「かぐやとおしゃべりしよう！」「かぐやとおしゃべりしよう！2」で作る Discord Bot（コピーかぐや）のコードです。
 
+## Discord アプリ（Bot）を用意する
+
+1. [Discord Developer Portal](https://discord.com/developers/applications) で「New Application」を押し、アプリを作ります。
+2. 「Bot」のページで「Reset Token」を押してトークンを発行し、`.env` の `BOT_TOKEN` に書きます。
+   同じページの「Privileged Gateway Intents」で「MESSAGE CONTENT INTENT」をオンにします（発言の中身を読むため）。
+3. 「OAuth2」→「URL Generator」で SCOPES の `bot` にチェックを入れ、BOT PERMISSIONS で次を選びます。
+   - View Channels / Send Messages / Read Message History / Embed Links
+4. 一番下にできた URL をブラウザで開き、Bot を入れるサーバーを選んで「認証」します。
+
 ## 使い方
 
 ```sh
@@ -11,4 +20,24 @@ npm start
 ```
 
 - `src/data/ai_channels.json` に、AI と会話するチャンネルのIDを書きます。
-- AI の返事には、同じ PC で動かした KoboldCpp（ポート 5001）を使います。
+- AI の返事には KoboldCpp を使います。`scripts/start-koboldcpp.bat` の `KOBOLDCPP` を koboldcpp.exe の場所に、
+  `models/*.kcpps` の `model` / `model_param` をモデルファイル（.gguf）の場所に書き換えてから起動してください。
+- 常駐させるときは PM2 を使います（`npm install -g pm2` のあと `npm run pm2:start`）。
+
+## モデル
+
+| 設定ファイル | モデル | 目安の VRAM |
+|---|---|---|
+| `models/qwen38-27b-q3.kcpps` | Qwen3.8-27B-UD-Q3_K_XL（約13.1GB） | 16GB |
+| `models/qwen3-14b-q4.kcpps` | Qwen3-14B-Q4_K_M（約8.5GB。前作で使ったモデル） | 12GB |
+
+使うモデルは `.env` の `LLM_CHAT_MODEL` で選びます。
+
+## 章ごとの状態
+
+本の各章の終わりの状態にタグを付けています（`git checkout ch3` など）。
+
+| タグ | 内容 |
+|---|---|
+| `v1` | 前作「かぐやとおしゃべりしよう！」の終わり |
+| `ch2` | 酒寄家の今は…／前作のおさらい！コピーかぐやの仕組み（前作からの変更点：モデルの指定、KoboldCpp のルーターモード、PM2） |
